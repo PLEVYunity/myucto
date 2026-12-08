@@ -84,6 +84,26 @@ final class ManagedModeLockCoverageTest extends TestCase
     }
 
     /**
+     * Částečný update ani koncept nesmí obejít zámek tím, že vynechá
+     * `transport_type` a zdědí vlastní SMTP transport z uloženého profilu.
+     */
+    public function testEmailProfileTransportLockChecksEffectiveProfiles(): void
+    {
+        $code = $this->source('api/src/Action/Settings/EmailProfilesAction.php');
+
+        self::assertStringContainsString(
+            'denyCustomTransport($response, array_replace($current, $body))',
+            $code,
+            'Update musí kontrolovat uložený profil domergovaný se změnami.',
+        );
+        self::assertSame(
+            2,
+            substr_count($code, 'denyCustomTransport($response, $profile)'),
+            'Uložený i rozpracovaný test musí kontrolovat svůj efektivní profil.',
+        );
+    }
+
+    /**
      * CLI worker jde spustit i ručně ze shellu, takže zámek na
      * `POST /api/admin/update/trigger` sám nestačí. Odmítnutí musí navíc
      * uživateli říct PROČ — tichý exit vypadá jako rozbitý skript.

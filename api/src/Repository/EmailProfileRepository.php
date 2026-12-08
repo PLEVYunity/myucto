@@ -55,30 +55,27 @@ final class EmailProfileRepository
      * připojí a autentizuje uloženým tajemstvím, které API samo nikdy nevrátí.
      * Zápis i testovací odeslání tak obchází „write-only" povahu hesla.
      *
-     * Přísný režim platí pro klientskou roli: ta na profilu často zdědí přístup
-     * účetní kanceláře a je ze všech rolí nejméně důvěryhodná. Interní role si
-     * ponechávají dosavadní chování (stěhování na nový server bez přepisování
-     * hesla), protože ty už `settings.company.write` mají.
+     * Kontrola platí pro každého volajícího. Právo upravit profil samo o sobě
+     * nedává právo odeslat jeho write-only tajemství na jiný autentizační cíl.
      *
      * @param array<string,mixed> $current
      * @param array<string,mixed> $data
      * @param list<string> $targetFields
      */
     private function assertSecretTargetUnchanged(
-        bool $strict,
         array $current,
         array $data,
         ?string $storedSecret,
         array $targetFields,
         string $passwordField,
     ): void {
-        if (!$strict || trim((string) $storedSecret) === '') {
+        if (trim((string) $storedSecret) === '') {
             return;
         }
 
         foreach ($targetFields as $field) {
             if (!array_key_exists($field, $data)) continue;
-            if ($this->secretTargetValue($data[$field]) === $this->secretTargetValue($current[$field] ?? null)) continue;
+            if ($this->secretTargetValue($field, $data[$field]) === $this->secretTargetValue($field, $current[$field] ?? null)) continue;
 
             throw new \InvalidArgumentException(
                 'Měníte server, port nebo přihlašovací jméno, pole ' . $passwordField . ' je proto nutné vyplnit znovu.'
@@ -86,10 +83,17 @@ final class EmailProfileRepository
         }
     }
 
-    private function secretTargetValue(mixed $value): string
+    private function secretTargetValue(string $field, mixed $value): string
     {
         if (is_bool($value)) return $value ? '1' : '0';
-        return trim((string) ($value ?? ''));
+        $value = trim((string) ($value ?? ''));
+
+        return match ($field) {
+            'smtp_host', 'imap_host' => strtolower($value),
+            'smtp_port', 'imap_port' => (string) (int) $value,
+            'smtp_auth_type' => strtoupper($value),
+            default => $value,
+        };
     }
 
     /** @return list<string> */
@@ -261,13 +265,12 @@ final class EmailProfileRepository
         int $supplierId,
         int $profileId,
         array $changes,
-        bool $strictSecretReuse = false,
     ): bool {
-        return $this->writeProfile(fn (): bool => $this->persistProfileChanges($supplierId, $profileId, $changes, $strictSecretReuse));
+        return $this->writeProfile(fn (): bool => $this->persistProfileChanges($supplierId, $profileId, $changes));
     }
 
     /** @param array<string,mixed> $changes */
-    private function persistProfileChanges(int $supplierId, int $profileId, array $changes, bool $strictSecretReuse): bool
+    private function persistProfileChanges(int $supplierId, int $profileId, array $changes): bool
     {
         $row = $this->profileRow($supplierId, $profileId, lock: true);
         if ($row === null) {
@@ -284,7 +287,6 @@ final class EmailProfileRepository
             && (!array_key_exists('smtp_password', $changes) || trim((string) ($changes['smtp_password'] ?? '')) === '')
         ) {
             $this->assertSecretTargetUnchanged(
-                $strictSecretReuse,
                 $current,
                 $changes,
                 $currentWithSecret['smtp_password'] ?? null,
@@ -299,7 +301,6 @@ final class EmailProfileRepository
             && (!array_key_exists('imap_password', $changes) || trim((string) ($changes['imap_password'] ?? '')) === '')
         ) {
             $this->assertSecretTargetUnchanged(
-                $strictSecretReuse,
                 $current,
                 $changes,
                 $currentWithSecret['imap_password'] ?? null,
@@ -424,7 +425,6 @@ final class EmailProfileRepository
         int $supplierId,
         array $data,
         ?int $profileId = null,
-        bool $strictSecretReuse = false,
     ): array {
         $draft = $data;
         if ($profileId !== null) {
@@ -442,7 +442,6 @@ final class EmailProfileRepository
                 && (!array_key_exists('smtp_password', $data) || trim((string) ($data['smtp_password'] ?? '')) === '')
             ) {
                 $this->assertSecretTargetUnchanged(
-                    $strictSecretReuse,
                     $current,
                     $data,
                     $currentWithSecret['smtp_password'] ?? null,
@@ -457,7 +456,6 @@ final class EmailProfileRepository
                 && (!array_key_exists('imap_password', $data) || trim((string) ($data['imap_password'] ?? '')) === '')
             ) {
                 $this->assertSecretTargetUnchanged(
-                    $strictSecretReuse,
                     $current,
                     $data,
                     $currentWithSecret['imap_password'] ?? null,
@@ -496,7 +494,6 @@ final class EmailProfileRepository
         int $supplierId,
         array $data,
         ?int $profileId = null,
-        bool $strictSecretReuse = false,
     ): array {
         $draft = $data;
         if ($profileId !== null) {
@@ -514,7 +511,6 @@ final class EmailProfileRepository
                 && (!array_key_exists('imap_password', $data) || trim((string) ($data['imap_password'] ?? '')) === '')
             ) {
                 $this->assertSecretTargetUnchanged(
-                    $strictSecretReuse,
                     $current,
                     $data,
                     $currentWithSecret['imap_password'] ?? null,
