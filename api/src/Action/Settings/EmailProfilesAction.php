@@ -43,8 +43,8 @@ final class EmailProfilesAction
      * Vlastní odesílací transport (`smtp`, `sendmail`) je ve spravované instalaci
      * zamčený; `global` = odesílá hosting, což je jediná varianta, u které sedí SPF.
      *
-     * Kontroluje se hodnota z těla požadavku, ne jen to, co ukáže UI: zamčené
-     * pole ve formuláři není zámek.
+     * Kontroluje se hodnota z těla požadavku a po domergování i efektivní profil,
+     * ne jen to, co ukáže UI: zamčené pole ve formuláři není zámek.
      *
      * @param array<string,mixed> $body
      */
@@ -142,11 +142,11 @@ final class EmailProfilesAction
         if (($demoted = $this->denyClientDefaultTakeover($request, $response, $body, $profileId)) !== null) {
             return $demoted;
         }
-        if (($locked = $this->denyCustomTransport($response, $body)) !== null) {
+        if (($locked = $this->denyCustomTransport($response, array_replace($current, $body))) !== null) {
             return $locked;
         }
         try {
-            $this->profiles->updateProfile($supplierId, $profileId, $body, RequestAuthorization::isClientType($request));
+            $this->profiles->updateProfile($supplierId, $profileId, $body);
         } catch (\InvalidArgumentException $e) {
             return Json::error($response, 'validation_failed', $e->getMessage(), 400);
         } catch (\PDOException $e) {
@@ -193,6 +193,9 @@ final class EmailProfilesAction
         }
         if (($restricted = $this->denyClientRestrictedProfile($request, $response, $profile)) !== null) {
             return $restricted;
+        }
+        if (($locked = $this->denyCustomTransport($response, $profile)) !== null) {
+            return $locked;
         }
 
         return $this->sendProfileTest($request, $response, $profile, $profileId, false);
@@ -241,7 +244,6 @@ final class EmailProfilesAction
                 $supplierId,
                 $profileData,
                 $profileId,
-                RequestAuthorization::isClientType($request),
             );
         } catch (\InvalidArgumentException $e) {
             if ($profileId !== null && $this->profiles->findProfile($supplierId, $profileId) === null) {
@@ -250,6 +252,9 @@ final class EmailProfilesAction
             return Json::error($response, 'validation_failed', $e->getMessage(), 400);
         } catch (\Throwable) {
             return Json::error($response, 'validation_failed', 'Testovací e-mailový profil se nepodařilo připravit.', 400);
+        }
+        if (($locked = $this->denyCustomTransport($response, $profile)) !== null) {
+            return $locked;
         }
         if (($restricted = $this->denyClientRestrictedProfile($request, $response, $profile)) !== null) {
             return $restricted;
@@ -318,7 +323,6 @@ final class EmailProfilesAction
             $supplierId,
             $profileData,
             $profileId,
-            RequestAuthorization::isClientType($request),
         );
     }
 
