@@ -21,6 +21,7 @@ use MyInvoice\Service\Migration\MoneyS3\MoneyS3BatchJobService;
 use MyInvoice\Service\Migration\MoneyS3\MoneyS3BatchOptions;
 use MyInvoice\Service\Migration\MoneyS3\MoneyS3BatchUploads;
 use MyInvoice\Service\Migration\MoneyS3\MoneyS3Exception;
+use MyInvoice\Service\Migration\MoneyS3\MoneyS3ImportAuthorization;
 use MyInvoice\Service\Migration\Shared\ChunkedUploadStore;
 use MyInvoice\Service\Migration\Shared\MigrationBatchActor;
 use MyInvoice\Service\Migration\Shared\MigrationCompanyResolver;
@@ -83,6 +84,7 @@ final class MoneyS3BatchAction extends AbstractMigrationAction
         private readonly UserSupplierRepository $userSuppliers,
         private readonly Connection $db,
         private readonly \MyInvoice\Service\Tenant\SupplierAccessResolver $supplierAccess,
+        private readonly MoneyS3ImportAuthorization $importAuthorization,
     ) {
         parent::__construct($jobs, $runs, $logger, $ipMatcher);
     }
@@ -247,6 +249,15 @@ final class MoneyS3BatchAction extends AbstractMigrationAction
             if ($missing !== []) {
                 return Json::error($response, 'forbidden', 'Ostrý převod zapisuje účetní deník, mění nastavení firem a uzavírá roky — chybí oprávnění: '
                     . implode(', ', $missing) . '.', 403, ['missing_permissions' => $missing]);
+            }
+            $allowed = $this->importAuthorization->authorizedSupplierIds($request, $options->closeHistory);
+            foreach ($items as $item) {
+                $existing = $this->companies->findExisting($item['ico'], $allowed);
+                if ($existing['access'] === MigrationCompanyResolver::ACCESS_FORBIDDEN) {
+                    return Json::error($response, 'forbidden_target_permissions',
+                        'Ostrý převod smí pracovat jen s firmami, ve kterých máte všechna potřebná oprávnění.', 403,
+                        ['agenda_ico' => $item['ico']]);
+                }
             }
         }
         $running = $this->alreadyRunning($response, $supplierId);

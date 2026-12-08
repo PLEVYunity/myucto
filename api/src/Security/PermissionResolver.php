@@ -127,6 +127,12 @@ final class PermissionResolver
         return $roleId > 0 ? $this->load($roleId) : EffectiveRole::denied();
     }
 
+    /** Dlouho běžící worker před novým rozhodnutím nesmí použít dříve načtenou roli. */
+    public function forgetRuntimeRoles(): void
+    {
+        $this->memo = [];
+    }
+
     private function load(int $roleId): EffectiveRole
     {
         $stmt = $this->db->pdo()->prepare(

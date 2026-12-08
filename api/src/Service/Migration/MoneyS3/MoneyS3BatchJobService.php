@@ -46,6 +46,7 @@ final class MoneyS3BatchJobService extends AbstractBatchImportJobService
         MigrationBatchRunner $runner,
         private readonly MoneyS3BatchImporter $importer,
         private readonly JournalImporter $journal,
+        private readonly MoneyS3ImportAuthorization $authorization,
     ) {
         parent::__construct($jobs, $runs, $logger, $batches, $runner);
     }
@@ -119,6 +120,13 @@ final class MoneyS3BatchJobService extends AbstractBatchImportJobService
     protected function runItem(int $jobId, array $item, int $supplierId, object $batch, ?callable $progress, ?callable $cancel): array
     {
         $token = (string) ($item['token'] ?? '');
+        if (!$batch->options->isDryRun()) {
+            $this->authorization->assertLiveBatchAccess(
+                $batch->actor,
+                (string) ($item['agenda_ico'] ?? ''),
+                $batch->options->closeHistory,
+            );
+        }
         $lock = $this->acquireRunUploadLock($supplierId, $token, 'Zálohu právě zpracovává jiný proces.');
         try {
             $result = $this->importer->importCompany(
@@ -130,6 +138,13 @@ final class MoneyS3BatchJobService extends AbstractBatchImportJobService
                 $jobId,
                 $progress,
                 $cancel,
+                !$batch->options->isDryRun()
+                    ? fn (string $ico) => $this->authorization->assertLiveBatchAccess(
+                        $batch->actor,
+                        $ico,
+                        $batch->options->closeHistory,
+                    )
+                    : null,
             );
         } finally {
             $this->uploads()->releaseJobLock($lock);

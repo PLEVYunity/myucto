@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace MyInvoice\Tests\Unit\Service\Migration\Shared;
 
+use MyInvoice\Service\Migration\MoneyS3\MoneyS3ImportAuthorization;
 use MyInvoice\Service\Migration\Shared\MigrationBatchActor;
 use MyInvoice\Service\Migration\Shared\MigrationBatchRunner;
 use MyInvoice\Service\Migration\Shared\ReconciliationCriteria;
@@ -119,5 +120,17 @@ final class MigrationBatchTest extends TestCase
         self::assertSame($actor, $actor->withSupplier(2));
         self::assertNull(MigrationBatchActor::cli(1)->withSupplier(5)->allowedSupplierIds);
         self::assertFalse(MigrationBatchActor::fromArray([])->canCreate, 'Bez uložených práv dávka firmy nezakládá.');
+    }
+
+    public function testMoneyS3LivePermissionsIncludeConditionalClosing(): void
+    {
+        self::assertSame(
+            ['utilities.import', 'accounting.journal.write', 'settings.company.write'],
+            MoneyS3ImportAuthorization::livePermissions(false),
+        );
+        self::assertSame(
+            ['utilities.import', 'accounting.journal.write', 'settings.company.write', 'accounting.periods.close'],
+            MoneyS3ImportAuthorization::livePermissions(true),
+        );
     }
 }

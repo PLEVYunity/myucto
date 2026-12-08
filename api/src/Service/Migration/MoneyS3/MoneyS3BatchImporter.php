@@ -75,6 +75,7 @@ final class MoneyS3BatchImporter
      * @param list<array{filing:FiledDppoFiling,xml:string,file?:string}> $filings podaná přiznání dávky (všech firem)
      * @param (callable(string,int,int):void)|null $progress průběh kroků převodu
      * @param (callable():bool)|null $cancel požádal uživatel o zrušení?
+     * @param (callable(string):void)|null $authorizeTarget ověření skutečného IČO před prvním zápisem
      * @return array{status:string,target_supplier_id:?int,company_action:?string,from_year:?int,run_id:?int,summary:array<string,mixed>,error:?string}
      */
     public function importCompany(
@@ -86,6 +87,7 @@ final class MoneyS3BatchImporter
         ?int $jobId = null,
         ?callable $progress = null,
         ?callable $cancel = null,
+        ?callable $authorizeTarget = null,
     ): array {
         self::removeTree($workDir);
         try {
@@ -95,6 +97,9 @@ final class MoneyS3BatchImporter
             $summary = ['agenda' => ['name' => $agenda->name, 'ico' => $agenda->ico, 'version' => $agenda->version, 'years' => $agenda->fiscalYears()]];
             if ($ico === '') {
                 throw new MoneyS3Exception('agenda_ico_missing', 'Záloha nenese IČO firmy, dávka ji k firmě nepřiřadí. Převeďte ji průvodcem jedné firmy.');
+            }
+            if ($authorizeTarget !== null) {
+                $authorizeTarget($ico);
             }
             $conflict = $agenda->taxRecordsAfterDoubleEntry();
             if ($conflict !== null) {
