@@ -28,7 +28,8 @@ use Psr\Log\LoggerInterface;
  *
  * Firmy uživatele počítá server stejně jako přepínač: superadmin všechny, ostatní
  * jen přiřazené, a každá ještě projde resolucí přístupu (zamčená doména, vázaný
- * token). Náhled vrací jen poskytovatele, názvy firem a veřejná metadata
+ * token). Zdroj AI navíc vyžaduje zápis `settings.ai_provider` v efektivní roli
+ * dané firmy. Náhled vrací jen poskytovatele, názvy firem a veřejná metadata
  * certifikátu, nikdy klíč.
  *
  * Při převzetí se shoda ověřuje znovu: mezi náhledem a uložením se nastavení
@@ -112,7 +113,7 @@ final class SupplierCarryOver
         $userId = $this->userId($request);
         $reachable = $this->reachableSuppliers($request, $userId, 0);
 
-        $uniform = $this->ai->uniformConfiguration(array_keys($reachable));
+        $uniform = $this->ai->uniformConfiguration($request, array_keys($reachable));
         $ai = [
             'available'       => $uniform['status'] === 'same',
             'reason'          => match ($uniform['status']) {
@@ -202,7 +203,7 @@ final class SupplierCarryOver
      */
     private function applyAi(Request $request, int $newSupplierId, array $supplierIds, ?string $ip, string $userAgent): array
     {
-        $uniform = $this->ai->uniformConfiguration($supplierIds);
+        $uniform = $this->ai->uniformConfiguration($request, $supplierIds);
         if ($uniform['status'] !== 'same') {
             return [
                 'ok'    => false,

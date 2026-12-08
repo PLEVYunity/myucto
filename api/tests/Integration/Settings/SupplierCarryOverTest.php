@@ -147,6 +147,30 @@ final class SupplierCarryOverTest extends TestCase
         self::assertFalse($this->preview()['ai']['available']);
     }
 
+    public function testSourceRoleOverrideWithoutAiPermissionPreventsCarryOver(): void
+    {
+        $pdo = $this->db->pdo();
+        $pdo->prepare("INSERT INTO roles (name, role_type, is_active) VALUES (?, 'staff', 1)")
+            ->execute(['Synthetic carry-over role without AI']);
+        $restrictedRole = (int) $pdo->lastInsertId();
+        $pdo->prepare('UPDATE user_suppliers SET role_id = ? WHERE user_id = ? AND supplier_id = ?')
+            ->execute([$restrictedRole, $this->userId, $this->b]);
+        $pdo->prepare('UPDATE supplier SET anthropic_api_key_enc = NULL WHERE id = ?')->execute([$this->a]);
+
+        $ai = $this->preview()['ai'];
+
+        self::assertFalse($ai['available']);
+        self::assertSame('not_available', $ai['reason']);
+        self::assertSame(0, $ai['companies_count']);
+        self::assertSame([], $ai['companies']);
+
+        [$status, $body] = $this->create(['carry_over' => ['ai' => true]]);
+
+        self::assertSame(201, $status);
+        self::assertSame(['ok' => false, 'error' => 'not_available'], $body['carry_over_result']['ai']);
+        self::assertNull($this->rawKey((int) $body['id']));
+    }
+
     public function testPreviewOffersOnlyValidCertificateEnabledInEveryCompany(): void
     {
         $everywhere = $this->certificate([$this->a, $this->b, $this->noAi]);

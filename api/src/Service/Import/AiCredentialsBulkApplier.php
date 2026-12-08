@@ -11,6 +11,7 @@ use MyInvoice\Repository\UserSupplierRepository;
 use MyInvoice\Security\AccessLevel;
 use MyInvoice\Security\EffectiveRole;
 use MyInvoice\Security\PermissionChecker;
+use MyInvoice\Security\PermissionDenied;
 use MyInvoice\Security\PermissionResolver;
 use MyInvoice\Security\RequestAuthorization;
 use MyInvoice\Service\ActivityLogger;
@@ -23,10 +24,10 @@ use Psr\Http\Message\ServerRequestInterface as Request;
  * „Uložit nastavení do všech firem" v AI extrakci: rozkopíruje klíč, model a volbu
  * brány aktuální firmy do dalších firem uživatele.
  *
- * Cílové firmy počítá výhradně server. Kandidáti jsou firmy z přepínače (superadmin
- * všechny, ostatní jen přiřazené) a každá zvlášť projde stejnou resolucí jako běžný
- * požadavek do té firmy: membership, per-firemní role, vázaný token i zamčená doména.
- * Zapisuje se jen tam, kde výsledná role smí `settings.ai_provider` zapisovat.
+ * Zdrojová i cílové firmy projdou stejnou resolucí jako běžný požadavek do dané
+ * firmy: membership, per-firemní role, vázaný token i zamčená doména. Klíč se čte
+ * i zapisuje jen tam, kde výsledná role smí `settings.ai_provider` zapisovat.
+ * Kandidáty cíle počítá výhradně server z firem dostupných v přepínači.
  *
  * Klíč se nekopíruje jako šifrovaný blob: zdroj se dešifruje a každá firma dostane
  * vlastní šifrovanou kopii přes setCredentials klienta, stejně jako při ručním uložení.
@@ -74,7 +75,11 @@ final class AiCredentialsBulkApplier
         string $userAgent = '',
     ): array {
         $out = ['updated' => [], 'skipped_configured' => [], 'skipped_forbidden' => [], 'skipped_constraint' => []];
-        $source = $this->sourceFor($sourceSupplierId, $provider);
+        $sourceRequest = $this->credentialRequest($request, $sourceSupplierId);
+        if ($sourceRequest === null) {
+            throw new PermissionDenied(self::PERMISSION, AccessLevel::WRITE);
+        }
+        $source = $this->sourceFor($sourceRequest, $provider);
 
         $user   = (array) $request->getAttribute(AuthMiddleware::ATTR_USER, []);
         $userId = (int) ($user['id'] ?? 0);
@@ -133,20 +138,24 @@ final class AiCredentialsBulkApplier
         ?string $ip = null,
         string $userAgent = '',
     ): string {
-        $source = $this->sourceFor($sourceSupplierId, $provider);
         $user   = (array) $request->getAttribute(AuthMiddleware::ATTR_USER, []);
         $userId = (int) ($user['id'] ?? 0);
-        $role   = $this->scopedRole($request, $targetSupplierId);
-        $target = $this->gatewayRow($targetSupplierId);
-        if ($role === null || $target === null || $targetSupplierId === $sourceSupplierId) {
+        $sourceRequest = $this->credentialRequest($request, $sourceSupplierId);
+        $targetRequest = $this->credentialRequest($request, $targetSupplierId);
+        if ($sourceRequest === null || $targetRequest === null || $targetSupplierId === $sourceSupplierId) {
             return self::STATUS_FORBIDDEN;
         }
+        $target = $this->gatewayRow($targetSupplierId);
+        if ($target === null) {
+            return self::STATUS_FORBIDDEN;
+        }
+        $source = $this->sourceFor($sourceRequest, $provider);
 
         return $this->applyToTarget(
             $source,
             $targetSupplierId,
             $target,
-            $role,
+            RequestAuthorization::effectiveRole($targetRequest),
             false,
             $userId,
             ['provider' => $provider, 'carry_over_source_supplier_id' => $sourceSupplierId],
@@ -167,12 +176,15 @@ final class AiCredentialsBulkApplier
      * @param list<int> $supplierIds
      * @return array{status:'none'|'different'|'same', provider:?string, source_supplier_id:?int, supplier_ids:list<int>}
      */
-    public function uniformConfiguration(array $supplierIds): array
+    public function uniformConfiguration(Request $request, array $supplierIds): array
     {
         $configured = [];
         $fingerprints = [];
         $provider = null;
         foreach ($supplierIds as $supplierId) {
+            // Klíč se nesmí ani dešifrovat, dokud efektivní role zdrojové firmy
+            // výslovně nepovolí správu AI poskytovatele.
+            if ($this->credentialRequest($request, $supplierId) === null) continue;
             $row = $this->gatewayRow($supplierId);
             if ($row === null) continue;
             $creds = $this->clientFor($row['ai_provider'])->getCredentials($supplierId);
@@ -206,8 +218,13 @@ final class AiCredentialsBulkApplier
     /**
      * @return array{provider:string, client:LlmGatewayInterface, creds:array<string,string>, row:array{name:string, ai_provider:string, ai_data_region:string, ai_eu_residency_required:bool, ai_effort:string}, region:string}
      */
-    private function sourceFor(int $sourceSupplierId, string $provider): array
+    private function sourceFor(Request $sourceRequest, string $provider): array
     {
+        $sourceSupplierId = (int) $sourceRequest->getAttribute(SupplierScopeMiddleware::ATTR_CURRENT_ID, 0);
+        if ($sourceSupplierId <= 0 || RequestAuthorization::isClientType($sourceRequest)
+            || !RequestAuthorization::allows($sourceRequest, self::PERMISSION, AccessLevel::WRITE)) {
+            throw new PermissionDenied(self::PERMISSION, AccessLevel::WRITE);
+        }
         $client = $this->clientFor($provider);
         $creds  = $client->getCredentials($sourceSupplierId);
         $row    = $this->gatewayRow($sourceSupplierId);
@@ -393,10 +410,37 @@ final class AiCredentialsBulkApplier
      */
     private function scopedRole(Request $request, int $targetId): ?EffectiveRole
     {
-        $scoped = $request->withHeader(SupplierScopeMiddleware::HEADER_NAME, (string) $targetId)->withQueryParams([]);
+        $scoped = $this->scopedRequest($request, $targetId);
+
+        return $scoped !== null ? RequestAuthorization::effectiveRole($scoped) : null;
+    }
+
+    /**
+     * Požadavek zúžený na firmu včetně její efektivní role. Bez něj nesmí kód
+     * číst ani zapisovat její přístupové údaje.
+     */
+    private function credentialRequest(Request $request, int $supplierId): ?Request
+    {
+        $scoped = $this->scopedRequest($request, $supplierId);
+        if ($scoped === null || RequestAuthorization::isClientType($scoped)
+            || !RequestAuthorization::allows($scoped, self::PERMISSION, AccessLevel::WRITE)) {
+            return null;
+        }
+
+        return $scoped;
+    }
+
+    private function scopedRequest(Request $request, int $supplierId): ?Request
+    {
+        $scoped = $request->withHeader(SupplierScopeMiddleware::HEADER_NAME, (string) $supplierId)->withQueryParams([]);
         $access = $this->supplierAccess->resolve($scoped);
-        if ($access->denied || $access->supplierId !== $targetId) return null;
-        return $this->permissions->resolve($scoped);
+        if ($access->denied || $access->supplierId !== $supplierId) return null;
+        $role = $this->permissions->resolve($scoped);
+        if (!$role->isActive) return null;
+
+        return $scoped
+            ->withAttribute('auth.effective_role', $role)
+            ->withAttribute(SupplierScopeMiddleware::ATTR_CURRENT_ID, $supplierId);
     }
 
     /** @param array<string,?string> $creds */

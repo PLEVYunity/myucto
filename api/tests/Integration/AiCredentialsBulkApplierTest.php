@@ -139,13 +139,13 @@ final class AiCredentialsBulkApplierTest extends TestCase
     {
         $this->anthropic->updateWorkspaceId($this->source, 'wrkspc_01Synthetic');
         $this->anthropic->updateWorkspaceId($this->configured, 'wrkspc_01Stale');
-        self::assertSame('different', $this->applier->uniformConfiguration([$this->source, $this->configured])['status']);
+        self::assertSame('different', $this->applier->uniformConfiguration($this->request(), [$this->source, $this->configured])['status']);
 
         $this->applier->apply($this->request(), $this->source, 'anthropic', false);
 
         self::assertSame('wrkspc_01Synthetic', $this->anthropic->getCredentials($this->free)['workspace_id'] ?? null);
         self::assertSame('wrkspc_01Synthetic', $this->anthropic->getCredentials($this->configured)['workspace_id'] ?? null);
-        self::assertSame('same', $this->applier->uniformConfiguration([$this->source, $this->free, $this->configured])['status']);
+        self::assertSame('same', $this->applier->uniformConfiguration($this->request(), [$this->source, $this->free, $this->configured])['status']);
 
         $this->anthropic->updateWorkspaceId($this->source, '');
         $this->applier->apply($this->request(), $this->source, 'anthropic', false);
@@ -161,6 +161,23 @@ final class AiCredentialsBulkApplierTest extends TestCase
             'Mimo zamčenou firmu se nic nezapíše a nevypíše se ani jméno jiné firmy.');
         self::assertNull($this->rawKey($this->free));
         self::assertNull($this->rawKey($this->foreign));
+    }
+
+    public function testSingleSupplierCopyRechecksSourceRoleOverride(): void
+    {
+        $this->db->pdo()->prepare(
+            'UPDATE user_suppliers SET role_id = ? WHERE user_id = ? AND supplier_id = ?'
+        )->execute([$this->readRole, $this->userId, $this->source]);
+
+        $status = $this->applier->applyToSupplier(
+            $this->request(),
+            $this->source,
+            'anthropic',
+            $this->free,
+        );
+
+        self::assertSame(AiCredentialsBulkApplier::STATUS_FORBIDDEN, $status);
+        self::assertNull($this->rawKey($this->free), 'Klíč ze zdroje bez práva zápisu se nesmí zkopírovat.');
     }
 
     public function testActionDoesNotFanOutWhenTheKeyTestFails(): void
