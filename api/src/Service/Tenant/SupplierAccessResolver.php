@@ -86,6 +86,17 @@ final class SupplierAccessResolver
         return $allowed;
     }
 
+    /**
+     * Zapomene členství uživatele před bezpečnostním rozhodnutím dlouho běžící úlohy.
+     * HTTP request používá memo po celou dobu oprávněně, worker ale musí mezi položkami
+     * vidět i členství odebrané po vložení úlohy do fronty.
+     */
+    public function forgetUser(int $userId): void
+    {
+        unset($this->assignmentsMemo[$userId]);
+        $this->memo = [];
+    }
+
     public function preloadSupplierIds(array $supplierIds): void
     {
         $supplierIds = array_values(array_unique(array_filter(array_map('intval', $supplierIds), static fn (int $id): bool => $id > 0)));

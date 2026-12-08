@@ -13,6 +13,8 @@ use MyInvoice\Middleware\SupplierScopeMiddleware;
 use MyInvoice\Repository\ImportJobRepository;
 use MyInvoice\Repository\MigrationBatchRepository;
 use MyInvoice\Repository\TaxReturnRepository;
+use MyInvoice\Security\AccessLevel;
+use MyInvoice\Security\CrossSupplierAuthorization;
 use MyInvoice\Security\EffectiveRole;
 use MyInvoice\Service\Migration\MoneyS3\MoneyS3BatchImporter;
 use MyInvoice\Service\Migration\MoneyS3\MoneyS3BatchJobService;
@@ -374,6 +376,71 @@ final class MoneyS3BatchImportTest extends TestCase
         self::assertSame(201, $dry->getStatusCode(), 'Zkouška nanečisto firmu nezaloží natrvalo, smí ji spustit i účetní.');
     }
 
+    public function testLiveBatchRejectsExistingCompanyWithRestrictiveRoleOverride(): void
+    {
+        $targetId = $this->existingSupplier(self::ICO_A);
+        $fullRole = $this->role(['utilities.import', 'accounting.journal.write', 'settings.company.write', 'accounting.periods.close']);
+        $limitedRole = $this->role(['utilities.import']);
+        $userId = $this->batchUser($fullRole, $targetId, $limitedRole);
+        $token = $this->stageUpload('alfa.lz');
+        $before = $this->rows('import_jobs', $this->officeId);
+
+        $response = $this->container->get(MoneyS3BatchAction::class)->start(
+            $this->requestForUser($userId, [
+                'tokens' => [$token],
+                'mode' => self::LIVE,
+                'existing' => MoneyS3BatchOptions::EXISTING_UPDATE,
+                'close_history' => true,
+            ]),
+            (new ResponseFactory())->createResponse(),
+        );
+
+        self::assertSame(403, $response->getStatusCode());
+        self::assertSame('forbidden_target_permissions', $this->json($response)['error']['code']);
+        self::assertSame($before, $this->rows('import_jobs', $this->officeId), 'Zakázaný cíl se nesmí dostat do fronty.');
+        self::assertSame(0, $this->rows('money_s3_imports', $targetId));
+    }
+
+    public function testLiveBatchWorkerRechecksPermissionsBeforeOpeningBackup(): void
+    {
+        $targetId = $this->existingSupplier(self::ICO_A);
+        $fullRole = $this->role(['utilities.import', 'accounting.journal.write', 'settings.company.write', 'accounting.periods.close']);
+        $userId = $this->batchUser($fullRole, $targetId, $fullRole);
+        $token = $this->stageUpload('alfa.lz');
+        $options = $this->options(self::LIVE, [
+            'existing' => MoneyS3BatchOptions::EXISTING_UPDATE,
+            'close_history' => true,
+        ]);
+        $jobs = $this->container->get(ImportJobRepository::class);
+        $jobId = $jobs->create($this->officeId, MoneyS3BatchJobService::SOURCE, [
+            'options' => $options->toArray(),
+            'actor' => (new MigrationBatchActor($userId, [$this->officeId, $targetId], false, true))->toArray(),
+            'filing_ids' => [],
+        ], $userId);
+        $batches = $this->container->get(MigrationBatchRepository::class);
+        $batches->createItems($this->officeId, $jobId, MoneyS3BatchJobService::ITEM_SOURCE, [[
+            'token' => $token,
+            'file_name' => 'alfa.lz',
+            'agenda_ico' => self::ICO_A,
+            'agenda_name' => 'Dávková alfa s.r.o.',
+        ]]);
+        $authorization = $this->container->get(CrossSupplierAuthorization::class);
+        self::assertNotNull($authorization->backgroundRequestFor($userId, $targetId), 'Role se nejdřív načte do runtime cache.');
+        $this->db->pdo()->prepare("DELETE FROM role_permissions WHERE role_id = ? AND permission_key = 'settings.company.write'")
+            ->execute([$fullRole]);
+
+        $this->container->get(MoneyS3BatchJobService::class)->run($jobId);
+
+        $item = $batches->items($jobId, $this->officeId)[0];
+        self::assertSame(MigrationBatchRunner::FAILED, $item['status']);
+        self::assertStringContainsString('už nemá', (string) $item['error']);
+        self::assertSame(0, $this->rows('money_s3_imports', $targetId), 'Po odebrání oprávnění nesmí vzniknout běh převodu.');
+        self::assertDirectoryDoesNotExist(MoneyS3BatchUploads::store()->dataDir($this->officeId, $token),
+            'Oprávnění se musí ověřit před rozbalením zálohy.');
+        self::assertDirectoryExists(MoneyS3BatchUploads::store()->dir($this->officeId, $token),
+            'Odmítnutá záloha zůstane k bezpečnému opakování oprávněným uživatelem.');
+    }
+
     /**
      * @param list<string> $files
      * @param list<array{filing:FiledDppoFiling,xml:string,file?:string}> $filings
@@ -407,6 +474,55 @@ final class MoneyS3BatchImportTest extends TestCase
             'agenda' => ['ico' => $ico, 'name' => $file === 'alfa.lz' ? 'Dávková alfa s.r.o.' : 'Dávková beta s.r.o.', 'backup_at' => '10.01.2026 08:15'],
         ]);
         return $token;
+    }
+
+    private function existingSupplier(string $ico): int
+    {
+        $this->db->pdo()->prepare(
+            "INSERT INTO supplier (company_name, ic, street, city, zip, country_id, email, default_currency_id, default_vat_rate_id, accounting_mode)
+             SELECT 'Syntetická cílová firma', ?, street, city, zip, country_id, 'cil@example.invalid',
+                    default_currency_id, default_vat_rate_id, accounting_mode
+               FROM supplier WHERE id = ?"
+        )->execute([$ico, $this->officeId]);
+        return (int) $this->db->pdo()->lastInsertId();
+    }
+
+    /** @param list<string> $permissions */
+    private function role(array $permissions): int
+    {
+        $this->db->pdo()->prepare("INSERT INTO roles (name, role_type, is_active) VALUES ('Syntetická role dávky', 'staff', 1)")->execute();
+        $roleId = (int) $this->db->pdo()->lastInsertId();
+        $insert = $this->db->pdo()->prepare('INSERT INTO role_permissions (role_id, permission_key, access_level) VALUES (?, ?, ?)');
+        foreach ($permissions as $permission) {
+            $insert->execute([$roleId, $permission, AccessLevel::WRITE->value]);
+        }
+        return $roleId;
+    }
+
+    private function batchUser(int $defaultRoleId, int $targetId, int $targetRoleId): int
+    {
+        $this->db->pdo()->prepare(
+            "INSERT INTO users (email, password_hash, name, role_id, locale, is_active)
+             VALUES (?, 'disabled-test-password', 'Syntetický uživatel dávky', ?, 'cs', 1)"
+        )->execute(['money-batch-' . bin2hex(random_bytes(6)) . '@example.invalid', $defaultRoleId]);
+        $userId = (int) $this->db->pdo()->lastInsertId();
+        $assign = $this->db->pdo()->prepare('INSERT INTO user_suppliers (user_id, supplier_id, role_id) VALUES (?, ?, ?)');
+        $assign->execute([$userId, $this->officeId, null]);
+        $assign->execute([$userId, $targetId, $targetRoleId]);
+        return $userId;
+    }
+
+    /** @param array<string,mixed> $body */
+    private function requestForUser(int $userId, array $body): \Psr\Http\Message\ServerRequestInterface
+    {
+        $authorization = $this->container->get(CrossSupplierAuthorization::class);
+        $user = $authorization->activeUser($userId);
+        self::assertNotNull($user);
+        $request = (new ServerRequestFactory())->createServerRequest('POST', '/api/admin/imports/money-s3/batch/start')
+            ->withAttribute(AuthMiddleware::ATTR_USER, $user);
+        $scoped = $authorization->scopedRequest($request, $this->officeId);
+        self::assertNotNull($scoped);
+        return $scoped->withParsedBody($body);
     }
 
     private function filedXml(int $year, string $ic): string

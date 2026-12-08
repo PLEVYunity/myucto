@@ -47,28 +47,7 @@ final class UserRoleProfile
         $profile = $this->cache->remember(
             EntityCache::GROUP_USER,
             'role_profile:' . $userId,
-            function () use ($userId): array {
-                $stmt = $this->db->pdo()->prepare(
-                    'SELECT u.role_id, r.name AS role_name, r.role_type,
-                            r.is_active AS role_active, r.system_key
-                       FROM users u
-                       JOIN roles r ON r.id = u.role_id
-                      WHERE u.id = ?'
-                );
-                $stmt->execute([$userId]);
-                $row = $stmt->fetch(\PDO::FETCH_ASSOC);
-                if ($row === false) {
-                    return self::empty();
-                }
-
-                return [
-                    'id'         => (int) $row['role_id'],
-                    'name'       => (string) $row['role_name'],
-                    'type'       => (string) $row['role_type'],
-                    'is_active'  => (bool) $row['role_active'],
-                    'system_key' => $row['system_key'] !== null ? (string) $row['system_key'] : null,
-                ];
-            },
+            fn (): array => $this->load($userId),
         );
 
         return $this->memo[$userId] = $profile;
@@ -90,6 +69,61 @@ final class UserRoleProfile
     {
         $userId = (int) ($user['id'] ?? 0);
         $profile = $this->forUser($userId);
+        return self::withProfile($user, $profile);
+    }
+
+    /**
+     * Profil načtený přímo z databáze pro opakovanou autorizaci ve workeru. Jeho
+     * procesní kopie entity cache může být starší než změna provedená jiným procesem.
+     *
+     * @param array<string,mixed> $user
+     * @return array<string,mixed>
+     */
+    public function enrichFresh(array $user): array
+    {
+        $userId = (int) ($user['id'] ?? 0);
+        $profile = $this->load($userId);
+        $this->memo[$userId] = $profile;
+        return self::withProfile($user, $profile);
+    }
+
+    /**
+     * @return array{id:int,name:string,type:string,is_active:bool,system_key:?string}
+     */
+    private function load(int $userId): array
+    {
+        if ($userId <= 0) {
+            return self::empty();
+        }
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT u.role_id, r.name AS role_name, r.role_type,
+                    r.is_active AS role_active, r.system_key
+               FROM users u
+               JOIN roles r ON r.id = u.role_id
+              WHERE u.id = ?'
+        );
+        $stmt->execute([$userId]);
+        $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+        if ($row === false) {
+            return self::empty();
+        }
+
+        return [
+            'id'         => (int) $row['role_id'],
+            'name'       => (string) $row['role_name'],
+            'type'       => (string) $row['role_type'],
+            'is_active'  => (bool) $row['role_active'],
+            'system_key' => $row['system_key'] !== null ? (string) $row['system_key'] : null,
+        ];
+    }
+
+    /**
+     * @param array<string,mixed> $user
+     * @param array{id:int,name:string,type:string,is_active:bool,system_key:?string} $profile
+     * @return array<string,mixed>
+     */
+    private static function withProfile(array $user, array $profile): array
+    {
         if ($profile['id'] === 0) {
             return $user;
         }

@@ -17,6 +17,7 @@ use MyInvoice\Service\Migration\MoneyS3\AgendaInfo;
 use MyInvoice\Service\Migration\MoneyS3\ImportOptions;
 use MyInvoice\Service\Migration\MoneyS3\MoneyReportParser;
 use MyInvoice\Service\Migration\MoneyS3\MoneyS3Exception;
+use MyInvoice\Service\Migration\MoneyS3\MoneyS3ImportAuthorization;
 use MyInvoice\Service\Migration\MoneyS3\MoneyS3Importer;
 use MyInvoice\Service\Migration\MoneyS3\MoneyS3ImportJobService;
 use MyInvoice\Service\Migration\MoneyS3\MoneyS3Uploads;
@@ -343,10 +344,6 @@ final class MoneyS3MigrationAction extends AbstractMigrationAction
      */
     public static function missingLiveImportRights(Request $request, bool $closeHistory): array
     {
-        $required = self::LIVE_IMPORT_RIGHTS;
-        if ($closeHistory) {
-            $required[] = 'accounting.periods.close';
-        }
-        return self::missingRights($request, $required);
+        return self::missingRights($request, MoneyS3ImportAuthorization::additionalLivePermissions($closeHistory));
     }
 }

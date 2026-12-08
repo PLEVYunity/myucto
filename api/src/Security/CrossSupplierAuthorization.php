@@ -41,7 +41,7 @@ final class CrossSupplierAuthorization
      *
      * @return array<string,mixed>|null
      */
-    public function activeUser(int $userId): ?array
+    public function activeUser(int $userId, bool $freshRole = false): ?array
     {
         if ($userId <= 0) {
             return null;
@@ -52,13 +52,14 @@ final class CrossSupplierAuthorization
         if ($row === false || (int) $row['is_active'] !== 1) {
             return null;
         }
-        $user = $this->roleProfile->enrich([
+        $identity = [
             'id' => (int) $row['id'],
             'email' => (string) $row['email'],
             'name' => (string) $row['name'],
             'locale' => (string) ($row['locale'] ?? 'cs'),
             'is_active' => true,
-        ]);
+        ];
+        $user = $freshRole ? $this->roleProfile->enrichFresh($identity) : $this->roleProfile->enrich($identity);
         return isset($user['role_id']) ? $user : null;
     }
 
@@ -174,13 +175,17 @@ final class CrossSupplierAuthorization
      */
     public function backgroundRequestFor(int $userId, int $supplierId): ?Request
     {
-        $request = $this->requestForUser($userId);
+        // Worker může běžet déle než jeden HTTP request. Každé rozhodnutí proto musí
+        // vidět i členství, výchozí roli nebo oprávnění změněné od předchozí položky.
+        $this->supplierAccess->forgetUser($userId);
+        $this->permissions->forgetRuntimeRoles();
+        $request = $this->requestForUser($userId, true);
         return $request === null ? null : $this->scopedRequest($request, $supplierId);
     }
 
-    private function requestForUser(int $userId): ?Request
+    private function requestForUser(int $userId, bool $freshRole = false): ?Request
     {
-        $user = $this->activeUser($userId);
+        $user = $this->activeUser($userId, $freshRole);
         if ($user === null) {
             return null;
         }
